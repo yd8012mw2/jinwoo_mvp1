@@ -1,40 +1,52 @@
-# AI-SOC — AI-Powered Security Operations Center
+# AI-SOC — AI 기반 보안 관제 센터 (Security Operations Center)
 
-AI-SOC is a self-contained, Docker-based platform that uses a tiered LLM pipeline to autonomously triage, investigate, and escalate security alerts. Three services work together in a private network:
+AI-SOC는 LLM 파이프라인을 활용해 보안 경보를 자율적으로 탐지·분석·에스컬레이션하는 Docker 기반 플랫폼입니다.  
+세 개의 서비스가 내부 전용 네트워크(`soc-net`)에서 함께 동작합니다.
 
-| Service | Port | Role |
+| 서비스 | 포트 | 역할 |
 |---|---|---|
-| **opencode** | 4096 | Stateful AI coding/reasoning agent (OpenCode server) |
-| **orchestrator** | 8080 | Core SOC brain — schedules patrol jobs, dispatches workers, manages the alert DB |
-| **pixel-office** | 9090 | Real-time WebSocket front-end for human analysts |
+| **opencode** | 4096 | AI 에이전트 세션 서버 (OpenCode). 로컬 LLM에 연결되어 에이전트가 SSH·파일·DB 도구를 실행 |
+| **orchestrator** | 8080 | SOC 핵심 엔진. 패트롤 스케줄러, LLM 워커 풀, 암호화된 SQLite DB 관리 |
+| **pixel-office** | 9090 | 애널리스트용 실시간 WebSocket 대시보드 |
 
-## Architecture
+## 아키텍처
 
 ```
-[Alerts / Events]
+[보안 에셋 (서버, 호스트 등)]
+        │  SSH / 에이전트 도구
+        ▼
+  opencode-server  ──── 로컬 LLM (vLLM / Ollama)
+        ▲
+        │  OpenCode API (세션 생성·실행)
+        │
+  orchestrator (FastAPI + APScheduler)
+   ├─ patrol scheduler  → 주기적 에셋 점검 (기본: 5분)
+   ├─ L1 worker  → 로컬 LLM (빠른 1차 트리아지)
+   ├─ L2 worker  → 로컬 LLM (심층 분석)
+   └─ L3 worker  → OpenAI GPT-4o (고위험·복잡 케이스)
+        │
+        │  SSE 스트림
+        ▼
+  pixel-office  (WebSocket 대시보드)
         │
         ▼
- orchestrator (FastAPI + APScheduler)
-  ├─ L1 worker  → local LLM (e.g. qwen2.5:14b)   fast triage
-  ├─ L2 worker  → local LLM (e.g. qwen2.5:32b)   deeper analysis
-  └─ L3 worker  → OpenAI GPT-4o                   complex / high-severity
-        │
-        ▼
-  opencode-server  (persistent AI session)
-        │
-        ▼
-  pixel-office  (WebSocket UI — analyst dashboard)
+  [보안 애널리스트]
 ```
 
-## Prerequisites
+---
 
-- Docker & Docker Compose v2
-- A reachable **local LLM endpoint** (e.g. [Ollama](https://ollama.com)) serving an OpenAI-compatible API
-- An **OpenAI API key** for L3 escalations (optional but recommended)
+## 사전 준비
 
-## Quick Start
+- **Docker** 및 **Docker Compose v2** (`docker compose version`으로 확인)
+- **로컬 LLM 서버**: OpenAI API 호환 엔드포인트 (예: [Ollama](https://ollama.com), vLLM)  
+  → L1/L2 워커와 OpenCode 에이전트가 이 서버를 사용합니다
+- **OpenAI API 키**: L3 에스컬레이션용 (고위험 경보에만 사용, 선택 사항이지만 권장)
 
-**1. Clone & configure**
+---
+
+## 빠른 시작
+
+### 1단계 — 저장소 클론 및 환경 설정
 
 ```bash
 git clone <repo-url> ai-soc
@@ -42,92 +54,234 @@ cd ai-soc
 cp .env.example .env
 ```
 
-Edit `.env` and fill in the required values:
+`.env` 파일을 열어 아래 값을 설정합니다.
 
 ```dotenv
-# Local LLM (Ollama or any OpenAI-compatible endpoint)
-LOCAL_LLM_ENDPOINT=http://<your-ollama-host>:11434/v1
-LOCAL_LLM_MODEL_L1=qwen2.5:14b
-LOCAL_LLM_MODEL_L2=qwen2.5:32b
+# ─── 로컬 LLM (OpenAI API 호환 서버) ───────────────────────────────
+# Ollama 예시: http://192.168.1.100:11434/v1
+# vLLM 예시:   http://192.168.1.100:8000/v1
+LOCAL_LLM_ENDPOINT=http://<내-LLM-서버-주소>:11434/v1
+LOCAL_LLM_API_KEY=not-required        # Ollama는 불필요, vLLM은 토큰 입력
+LOCAL_LLM_MODEL_L1=qwen2.5:14b       # L1 트리아지용 모델
+LOCAL_LLM_MODEL_L2=qwen2.5:32b       # L2 심층 분석용 모델
 
-# OpenAI (L3 escalation)
+# ─── OpenAI (L3 에스컬레이션 전용) ──────────────────────────────────
 OPENAI_API_KEY=sk-...
 OPENAI_MODEL_L3=gpt-4o
 
-# Secrets — change before production use
-OPENCODE_SERVER_PASSWORD=change-me-in-production
-SOC_DB_ENCRYPTION_KEY=change-me-32-bytes-minimum-secret
+# ─── OpenCode 서버 인증 ──────────────────────────────────────────────
+OPENCODE_SERVER_USERNAME=soc
+OPENCODE_SERVER_PASSWORD=강력한-비밀번호로-바꾸세요
+OPENCODE_SERVER_URL=http://opencode:4096   # Docker 내부 통신용, 변경 불필요
+
+# ─── SOC 데이터베이스 ────────────────────────────────────────────────
+SOC_DB_PATH=/data/soc.db
+SOC_DB_ENCRYPTION_KEY=32바이트-이상의-비밀키로-바꾸세요
+
+# ─── 오케스트레이터 설정 ─────────────────────────────────────────────
+ORCHESTRATOR_WORKER_COUNT=10
+PATROL_CRON_INTERVAL_SECONDS=300
+PERMISSION_REQUEST_TIMEOUT_SECONDS=300
 ```
 
-**2. Start the stack**
+### 2단계 — OpenCode 모델 설정 확인
+
+`opencode-server/opencode.json`에서 에이전트가 사용할 LLM 모델이 설정됩니다.  
+기본값은 NVIDIA vLLM 기반 Qwen3 모델로 하드코딩되어 있습니다.  
+**자신의 환경에 맞게 `model` 및 `provider` 항목을 수정하세요.**
+
+```json
+{
+  "model": "nvidia/Qwen3.6-35B-A3B-NVFP4",   // ← 자신의 LLM 모델 ID로 변경
+  "provider": {
+    "nvidia": {
+      "name": "Local vLLM",
+      "apiKey": "${LOCAL_LLM_API_KEY}",
+      "baseURL": "${LOCAL_LLM_ENDPOINT}"       // .env의 LOCAL_LLM_ENDPOINT를 참조
+    }
+  }
+}
+```
+
+> **참고**: `entrypoint.sh`가 시작 시 `patch_models.py`를 실행해 OpenCode의 모델 레지스트리에 로컬 모델을 자동 등록합니다.
+
+### 3단계 — 스택 시작
 
 ```bash
-docker compose up --build
+docker compose up --build -d
 ```
 
-Services start in dependency order: opencode → orchestrator → pixel-office.
+서비스 기동 순서: **opencode** (헬스체크 통과) → **orchestrator** → **pixel-office**  
+전체 준비까지 약 1~2분 소요됩니다.
 
-**3. Open the analyst dashboard**
-
+기동 상태 확인:
+```bash
+docker compose ps
+docker compose logs -f orchestrator
 ```
-http://localhost:9090
+
+### 4단계 — 데이터베이스 초기화 및 에셋 등록
+
+스택이 처음 실행되면 **반드시** DB를 초기화하고 모니터링할 에셋을 등록해야 합니다.
+
+```bash
+# DB 스키마 초기화
+docker compose run --rm orchestrator python cli.py init-db
+
+# 에셋 그룹(섹션) 생성
+docker compose run --rm orchestrator python cli.py add-section \
+  --id my-servers \
+  --name "My Servers" \
+  --description "운영 서버 그룹"
+
+# 모니터링 대상 에셋 등록
+docker compose run --rm orchestrator python cli.py add-asset \
+  --id asset-web-01 \
+  --name "web-server-01" \
+  --ip 192.168.1.10 \
+  --type linux \
+  --section-id my-servers
+
+# SSH 자격증명 등록 (키 인증)
+docker compose run --rm orchestrator python cli.py add-credential \
+  --asset-id asset-web-01 \
+  --username soc_agent \
+  --auth-type key \
+  --key-file /run/secrets/soc_agent_key \
+  --port 22
+
+# 등록된 에셋 목록 확인
+docker compose run --rm orchestrator python cli.py list-assets
 ```
 
-## Configuration Reference
+### 5단계 — 대시보드 접속
 
-All runtime knobs live in `.env`. Key settings:
+| URL | 설명 |
+|---|---|
+| `http://localhost:9090` | 메인 애널리스트 대시보드 |
+| `http://localhost:9090/chat` | AI 에이전트 채팅 뷰 |
+| `http://localhost:9090/projector` | 프로젝터 모드 (대형 화면용) |
+| `http://localhost:8080/ui` | 오케스트레이터 관리 UI |
 
-| Variable | Default | Description |
+---
+
+## 테스트 환경으로 빠르게 시작하기 (권장)
+
+실제 서버 없이 **Docker로 가상 Linux 서버 2대를 생성**해 바로 테스트할 수 있습니다.
+
+```bash
+# 1. 테스트용 서버 포함 스택 시작
+docker compose -f docker-compose.yml -f docker-compose.override.yml up --build -d
+
+# 2. DB 초기화 + 테스트 에셋/자격증명 일괄 등록 (스크립트 한 번 실행)
+./init-test.sh
+```
+
+`init-test.sh`는 아래 작업을 자동으로 수행합니다:
+- DB 스키마 초기화
+- `linux-servers` 섹션 생성
+- `linux-server-01`, `linux-server-02` 에셋 등록
+- SSH 테스트 키 자격증명 등록
+- 에셋 목록 출력
+
+이후 `http://localhost:9090`에 접속하면 AI가 두 가상 서버를 순찰하는 것을 실시간으로 볼 수 있습니다.
+
+---
+
+## 설정 레퍼런스
+
+### `.env` 전체 변수 목록
+
+| 변수 | 기본값 | 설명 |
 |---|---|---|
-| `ORCHESTRATOR_WORKER_COUNT` | `10` | Parallel investigation workers |
-| `PATROL_CRON_INTERVAL_SECONDS` | `300` | How often the patrol job scans for new alerts |
-| `PERMISSION_REQUEST_TIMEOUT_SECONDS` | `300` | How long to wait for analyst approval on sensitive actions |
-| `SOC_DB_PATH` | `/data/soc.db` | SQLite database path (inside the `soc-data` volume) |
+| `LOCAL_LLM_ENDPOINT` | — | 로컬 LLM의 OpenAI 호환 API URL (필수) |
+| `LOCAL_LLM_API_KEY` | `not-required` | LLM API 키 (Ollama는 무관) |
+| `LOCAL_LLM_MODEL_L1` | `qwen2.5:14b` | L1 트리아지 모델 |
+| `LOCAL_LLM_MODEL_L2` | `qwen2.5:32b` | L2 심층 분석 모델 |
+| `OPENAI_API_KEY` | — | OpenAI API 키 (L3 에스컬레이션) |
+| `OPENAI_MODEL_L3` | `gpt-4o` | L3 에스컬레이션 모델 |
+| `OPENCODE_SERVER_USERNAME` | `soc` | OpenCode 서버 접속 아이디 |
+| `OPENCODE_SERVER_PASSWORD` | — | OpenCode 서버 비밀번호 (필수 변경) |
+| `OPENCODE_SERVER_URL` | `http://opencode:4096` | 오케스트레이터→OpenCode 내부 URL |
+| `SOC_DB_PATH` | `/data/soc.db` | SQLite DB 경로 (`soc-data` 볼륨 내) |
+| `SOC_DB_ENCRYPTION_KEY` | — | DB 암호화 키 (32바이트 이상, 필수 변경) |
+| `ORCHESTRATOR_WORKER_COUNT` | `10` | 동시 수행 LLM 워커 수 |
+| `PATROL_CRON_INTERVAL_SECONDS` | `300` | 패트롤 주기 (초) |
+| `PERMISSION_REQUEST_TIMEOUT_SECONDS` | `300` | 애널리스트 승인 대기 시간 (초) |
 
-## Project Layout
+---
+
+## 프로젝트 구조
 
 ```
 ai-soc/
-├── opencode-server/      # OpenCode AI agent server (Docker + config)
-├── orchestrator/         # FastAPI SOC orchestrator (Python)
-│   ├── main.py           # App entry-point, API routes
-│   ├── worker.py         # LLM worker pool
-│   ├── scheduler.py      # APScheduler patrol jobs
-│   ├── db.py             # Encrypted SQLite helpers
-│   ├── permission_manager.py
-│   └── web/              # Embedded orchestrator UI assets
-├── pixel-office/         # Real-time analyst dashboard (Node/Fastify + WebSocket)
-│   └── adapter/          # WebSocket ↔ SSE bridge
-├── docker-compose.yml
-├── .env.example          # Template — copy to .env and fill in secrets
-└── init-test.sh          # Smoke-test helper script
+├── opencode-server/            # OpenCode AI 에이전트 서버
+│   ├── Dockerfile
+│   ├── opencode.json           # OpenCode 모델·MCP 설정 (로컬 환경에 맞게 수정)
+│   ├── patch_models.py         # 시작 시 모델 레지스트리에 로컬 모델 자동 등록
+│   ├── entrypoint.sh           # 컨테이너 시작 스크립트
+│   └── soc-mcp/
+│       └── server.py           # SOC DB MCP 서버 (에이전트가 DB를 읽기 위해 사용)
+├── orchestrator/               # SOC 오케스트레이터 (Python / FastAPI)
+│   ├── main.py                 # API 라우트, SSE 이벤트 브로드캐스트
+│   ├── worker.py               # L1/L2/L3 LLM 워커 풀
+│   ├── scheduler.py            # APScheduler 패트롤 잡
+│   ├── session_manager.py      # OpenCode 세션 생성·관리
+│   ├── prompt_builder.py       # LLM 프롬프트 생성
+│   ├── output_parser.py        # LLM 출력 파싱
+│   ├── permission_manager.py   # 애널리스트 승인 요청 관리
+│   ├── db.py                   # 암호화 SQLite 헬퍼
+│   ├── cli.py                  # DB 초기화 및 에셋 등록 CLI
+│   ├── summarization_agent.py  # 분석 요약 에이전트
+│   └── web/                    # 오케스트레이터 내장 관리 UI
+├── pixel-office/               # 애널리스트 대시보드 (Node.js / Fastify)
+│   ├── adapter/
+│   │   ├── index.js            # Fastify 서버, WebSocket 허브
+│   │   ├── sse_client.js       # 오케스트레이터 SSE 구독
+│   │   ├── event_mapper.js     # SSE 이벤트 → WebSocket 변환
+│   │   └── rest_poller.js      # REST 폴링 보조
+│   └── assets/                 # UI 스프라이트·정적 파일
+├── test-assets/                # 테스트용 가상 Linux 서버 컨테이너
+├── docker-compose.yml          # 기본 스택 정의
+├── docker-compose.override.yml # 테스트용 가상 서버 2대 추가
+├── init-test.sh                # 테스트 환경 일괄 초기화 스크립트
+└── .env.example                # 환경 변수 템플릿 (→ .env로 복사 후 수정)
 ```
 
-## Development
+---
 
-**Run orchestrator locally (without Docker):**
+## 로컬 개발 (Docker 없이)
+
+**Orchestrator 단독 실행:**
 
 ```bash
 cd orchestrator
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
+# 환경 변수 로드 후 실행
+export $(grep -v '^#' ../.env | xargs)
 uvicorn main:app --reload --port 8080
 ```
 
-**Run pixel-office locally:**
+**Pixel-Office 단독 실행:**
 
 ```bash
 cd pixel-office
 npm install
-npm start
+ORCHESTRATOR_URL=http://localhost:8080 npm start
 ```
 
-## Security Notes
+---
 
-- `.env` is listed in `.gitignore` — **never commit it**.
-- Change `OPENCODE_SERVER_PASSWORD` and `SOC_DB_ENCRYPTION_KEY` before any non-local deployment.
-- The internal `soc-net` bridge network isolates services from the host by default.
+## 보안 주의 사항
 
-## License
+- `.env`는 `.gitignore`에 포함되어 있습니다 — **절대 커밋하지 마세요.**
+- 배포 전 반드시 `OPENCODE_SERVER_PASSWORD`와 `SOC_DB_ENCRYPTION_KEY`를 강력한 값으로 변경하세요.
+- `soc-net` 브릿지 네트워크는 호스트로부터 서비스를 격리합니다.
+- `test-assets/soc_test_key`는 테스트 전용 SSH 키입니다. 프로덕션에서는 별도의 키를 발급하세요.
+
+---
+
+## 라이선스
 
 MIT
