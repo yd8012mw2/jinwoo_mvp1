@@ -1,0 +1,46 @@
+version: "3.9"
+
+# Test asset containers — 2 Ubuntu servers simulating monitored assets
+# Run with: docker compose -f docker-compose.yml -f docker-compose.override.yml up
+
+services:
+  test-asset-linux-01:
+    build:
+      context: ./test-assets
+      dockerfile: Dockerfile
+      args:
+        SSH_PUB_KEY: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGiPXRaO1L/58IY7lLf/apnLqo7c4Qy4bWybalxvYZ17 soc-agent-test"
+    container_name: test-asset-linux-01
+    hostname: linux-server-01
+    networks:
+      soc-net:
+        aliases:
+          - linux-server-01
+    restart: unless-stopped
+
+  test-asset-linux-02:
+    build:
+      context: ./test-assets
+      dockerfile: Dockerfile
+      args:
+        SSH_PUB_KEY: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGiPXRaO1L/58IY7lLf/apnLqo7c4Qy4bWybalxvYZ17 soc-agent-test"
+    container_name: test-asset-linux-02
+    hostname: linux-server-02
+    networks:
+      soc-net:
+        aliases:
+          - linux-server-02
+    restart: unless-stopped
+
+  # Mount test SSH key into orchestrator for CLI credential provisioning
+  orchestrator:
+    volumes:
+      - ./test-assets/soc_test_key:/run/secrets/soc_test_key:ro
+
+  # Mount SSH key into OpenCode container so agents can SSH to test assets
+  opencode:
+    volumes:
+      - soc-data:/data
+      - ./test-assets/soc_test_key:/root/.ssh/soc_agent_key:ro
+    environment:
+      - SOC_AGENT_SSH_KEY=/root/.ssh/soc_agent_key

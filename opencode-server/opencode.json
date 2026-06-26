@@ -1,0 +1,27 @@
+{
+  "model": "nvidia/nvidia/Qwen3.6-35B-A3B-NVFP4",
+  "autoshare": false,
+  "permission": {
+    "bash": "ask",
+    "read": "allow",
+    "write": "ask",
+    "external_directory": "allow"
+  },
+  "provider": {
+    "nvidia": {
+      "name": "Local vLLM (NVIDIA Qwen3)",
+      "apiKey": "${LOCAL_LLM_API_KEY}",
+      "baseURL": "${LOCAL_LLM_ENDPOINT}"
+    }
+  },
+  "mcp": {
+    "soc-db": {
+      "type": "local",
+      "command": ["python3", "/app/soc-mcp/server.py"]
+    },
+    "cybersecurity-skills": {
+      "type": "local",
+      "command": ["skills-mcp", "--skills-dir", "/app/skills/cybersecurity"]
+    }
+  }
+}

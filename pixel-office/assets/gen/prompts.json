@@ -1,0 +1,7 @@
+{
+  "analyst":    "16x16 pixel art SOC analyst at terminal, green screen glow, dark room, 8-frame walk + type cycle, transparent bg",
+  "supervisor": "16x16 pixel art security supervisor with blue badge, standing at desk, 8-frame cycle, transparent bg",
+  "director":   "16x16 pixel art security director, red tie, large desk, authority posture, 8-frame cycle, transparent bg",
+  "archivist":  "16x16 pixel art records archivist with glasses, filing cabinet, 8-frame cycle, transparent bg",
+  "operator":   "16x16 pixel art human operator with headset, reception desk, 8-frame cycle, transparent bg"
+}

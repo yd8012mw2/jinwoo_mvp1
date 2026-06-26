@@ -1,0 +1,65 @@
+services:
+  opencode:
+    build:
+      context: ./opencode-server
+      dockerfile: Dockerfile
+    env_file: .env
+    environment:
+      - OPENCODE_SERVER_PASSWORD=${OPENCODE_SERVER_PASSWORD}
+      - OPENCODE_SERVER_USERNAME=${OPENCODE_SERVER_USERNAME}
+    volumes:
+      - soc-data:/data
+    ports:
+      - "4096:4096"
+    restart: unless-stopped
+    networks:
+      - soc-net
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "-u",
+             "${OPENCODE_SERVER_USERNAME}:${OPENCODE_SERVER_PASSWORD}",
+             "http://localhost:4096/session"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+
+  orchestrator:
+    build:
+      context: ./orchestrator
+      dockerfile: Dockerfile
+    env_file: .env
+    volumes:
+      - soc-data:/data
+    ports:
+      - "8080:8080"
+    depends_on:
+      opencode:
+        condition: service_healthy
+    restart: unless-stopped
+    networks:
+      - soc-net
+
+  pixel-office:
+    build:
+      context: ./pixel-office
+      dockerfile: Dockerfile
+    environment:
+      - ORCHESTRATOR_URL=http://orchestrator:8080
+      - PIXEL_OFFICE_PORT=9090
+      - MSG_QUEUE_DRAIN_MS=1500
+      - MSG_QUEUE_FAST_DRAIN_MS=300
+      - MSG_QUEUE_MAX_DEPTH=50
+    ports:
+      - "9090:9090"
+    depends_on:
+      - orchestrator
+    restart: unless-stopped
+    networks:
+      - soc-net
+
+volumes:
+  soc-data:
+
+networks:
+  soc-net:
+    driver: bridge
