@@ -62,8 +62,8 @@ cp .env.example .env
 # vLLM 예시:   http://192.168.1.100:8000/v1
 LOCAL_LLM_ENDPOINT=http://<내-LLM-서버-주소>:11434/v1
 LOCAL_LLM_API_KEY=not-required        # Ollama는 불필요, vLLM은 토큰 입력
-LOCAL_LLM_MODEL_L1=qwen2.5:14b       # L1 트리아지용 모델
-LOCAL_LLM_MODEL_L2=qwen2.5:32b       # L2 심층 분석용 모델
+LOCAL_LLM_MODEL_L1=qwen2.5:14b       # permission_manager 직접 호출용 모델
+LOCAL_LLM_MODEL_L2=qwen2.5:32b       # (현재 미사용, 향후 확장용)
 
 # ─── OpenAI (L3 에스컬레이션 전용) ──────────────────────────────────
 OPENAI_API_KEY=sk-...
@@ -92,7 +92,7 @@ PERMISSION_REQUEST_TIMEOUT_SECONDS=300
 
 ```json
 {
-  "model": "nvidia/Qwen3.6-35B-A3B-NVFP4",   // ← 자신의 LLM 모델 ID로 변경
+  "model": "nvidia/nvidia/Qwen3.6-35B-A3B-NVFP4",   // ← 자신의 LLM 모델 ID로 변경 (<provider>/<model-id> 형식)
   "provider": {
     "nvidia": {
       "name": "Local vLLM",
@@ -107,17 +107,21 @@ PERMISSION_REQUEST_TIMEOUT_SECONDS=300
 
 ### 3단계 — 스택 시작
 
+> **주의**: 이 디렉터리에 `docker-compose.override.yml`이 존재하기 때문에, `docker compose up`을 그냥 실행하면 Docker Compose가 override 파일을 **자동으로 병합**합니다 (테스트용 가상 서버 2대 포함). 테스트 서버 없이 프로덕션 서비스만 띄우려면 아래처럼 파일을 명시하세요.
+
 ```bash
-docker compose up --build -d
+# 프로덕션 — 테스트 서버 제외
+docker compose -f docker-compose.yml up --build -d
 ```
 
-서비스 기동 순서: **opencode** (헬스체크 통과) → **orchestrator** → **pixel-office**  
-전체 준비까지 약 1~2분 소요됩니다.
+서비스 기동 순서: **opencode** (헬스체크 통과) → **orchestrator** → **pixel-office**
+
+opencode 컨테이너는 첫 빌드 시 인터넷에서 OpenCode 바이너리 설치, GitHub 클론, npm 패키지 설치를 수행하므로 **초기 빌드에 5~15분**이 소요될 수 있습니다.
 
 기동 상태 확인:
 ```bash
-docker compose ps
-docker compose logs -f orchestrator
+docker compose -f docker-compose.yml ps
+docker compose -f docker-compose.yml logs -f orchestrator
 ```
 
 ### 4단계 — 데이터베이스 초기화 및 에셋 등록
@@ -126,32 +130,41 @@ docker compose logs -f orchestrator
 
 ```bash
 # DB 스키마 초기화
-docker compose run --rm orchestrator python cli.py init-db
+docker compose -f docker-compose.yml run --rm orchestrator python cli.py init-db
 
 # 에셋 그룹(섹션) 생성
-docker compose run --rm orchestrator python cli.py add-section \
+docker compose -f docker-compose.yml run --rm orchestrator python cli.py add-section \
   --id my-servers \
   --name "My Servers" \
   --description "운영 서버 그룹"
 
 # 모니터링 대상 에셋 등록
-docker compose run --rm orchestrator python cli.py add-asset \
+docker compose -f docker-compose.yml run --rm orchestrator python cli.py add-asset \
   --id asset-web-01 \
   --name "web-server-01" \
   --ip 192.168.1.10 \
   --type linux \
   --section-id my-servers
 
-# SSH 자격증명 등록 (키 인증)
-docker compose run --rm orchestrator python cli.py add-credential \
+# SSH 자격증명 등록 — 키 인증 (호스트의 키 파일을 컨테이너에 마운트)
+docker compose -f docker-compose.yml run --rm \
+  -v /path/to/your/ssh_private_key:/tmp/soc_key:ro \
+  orchestrator python cli.py add-credential \
   --asset-id asset-web-01 \
   --username soc_agent \
   --auth-type key \
-  --key-file /run/secrets/soc_agent_key \
+  --key-file /tmp/soc_key \
+  --port 22
+
+# SSH 자격증명 등록 — 패스워드 인증 (대화형 입력)
+docker compose -f docker-compose.yml run --rm orchestrator python cli.py add-credential \
+  --asset-id asset-web-01 \
+  --username soc_agent \
+  --auth-type password \
   --port 22
 
 # 등록된 에셋 목록 확인
-docker compose run --rm orchestrator python cli.py list-assets
+docker compose -f docker-compose.yml run --rm orchestrator python cli.py list-assets
 ```
 
 ### 5단계 — 대시보드 접속
@@ -169,9 +182,11 @@ docker compose run --rm orchestrator python cli.py list-assets
 
 실제 서버 없이 **Docker로 가상 Linux 서버 2대를 생성**해 바로 테스트할 수 있습니다.
 
+`docker-compose.override.yml`이 디렉터리에 존재하면 `docker compose up`이 이를 **자동으로 병합**하므로, 테스트 환경은 별도 플래그 없이 바로 실행됩니다.
+
 ```bash
-# 1. 테스트용 서버 포함 스택 시작
-docker compose -f docker-compose.yml -f docker-compose.override.yml up --build -d
+# 1. 테스트용 서버 포함 스택 시작 (override 자동 적용)
+docker compose up --build -d
 
 # 2. DB 초기화 + 테스트 에셋/자격증명 일괄 등록 (스크립트 한 번 실행)
 ./init-test.sh
@@ -181,7 +196,7 @@ docker compose -f docker-compose.yml -f docker-compose.override.yml up --build -
 - DB 스키마 초기화
 - `linux-servers` 섹션 생성
 - `linux-server-01`, `linux-server-02` 에셋 등록
-- SSH 테스트 키 자격증명 등록
+- `test-assets/soc_test_key` SSH 테스트 키 자격증명 등록
 - 에셋 목록 출력
 
 이후 `http://localhost:9090`에 접속하면 AI가 두 가상 서버를 순찰하는 것을 실시간으로 볼 수 있습니다.
@@ -196,8 +211,8 @@ docker compose -f docker-compose.yml -f docker-compose.override.yml up --build -
 |---|---|---|
 | `LOCAL_LLM_ENDPOINT` | — | 로컬 LLM의 OpenAI 호환 API URL (필수) |
 | `LOCAL_LLM_API_KEY` | `not-required` | LLM API 키 (Ollama는 무관) |
-| `LOCAL_LLM_MODEL_L1` | `qwen2.5:14b` | L1 트리아지 모델 |
-| `LOCAL_LLM_MODEL_L2` | `qwen2.5:32b` | L2 심층 분석 모델 |
+| `LOCAL_LLM_MODEL_L1` | `qwen2.5:14b` | 권한 검토 에이전트(`permission_manager`)가 직접 호출할 때 사용하는 모델. L1/L2 에이전트의 추론 모델은 `opencode.json`에서 설정 |
+| `LOCAL_LLM_MODEL_L2` | `qwen2.5:32b` | 현재 코드에서 직접 사용되지 않음 (향후 확장용) |
 | `OPENAI_API_KEY` | — | OpenAI API 키 (L3 에스컬레이션) |
 | `OPENAI_MODEL_L3` | `gpt-4o` | L3 에스컬레이션 모델 |
 | `OPENCODE_SERVER_USERNAME` | `soc` | OpenCode 서버 접속 아이디 |
